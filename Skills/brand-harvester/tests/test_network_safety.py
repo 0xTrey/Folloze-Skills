@@ -120,6 +120,31 @@ class PublicUrlSafetyTests(unittest.TestCase):
         )
         self.assertEqual(chrome.ws.messages[-1]["method"], "Fetch.continueRequest")
 
+    @mock.patch.object(socket, "create_connection")
+    @mock.patch.object(socket, "getaddrinfo")
+    def test_rebinding_to_private_ip_fails_before_connection(
+        self, getaddrinfo: mock.Mock, connect: mock.Mock
+    ) -> None:
+        getaddrinfo.side_effect = [
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
+        ]
+        brand_harvest.validate_public_url("https://brand.example/")
+        with self.assertRaises(ValueError):
+            brand_harvest.PinnedHTTPSConnection("brand.example", timeout=2).connect()
+        connect.assert_not_called()
+
+    @mock.patch.object(socket, "create_connection")
+    @mock.patch.object(socket, "getaddrinfo")
+    def test_pinned_connection_uses_validated_public_ip(
+        self, getaddrinfo: mock.Mock, connect: mock.Mock
+    ) -> None:
+        getaddrinfo.return_value = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))
+        ]
+        brand_harvest.PinnedHTTPConnection("brand.example", timeout=2).connect()
+        connect.assert_called_once_with(("93.184.216.34", 80), timeout=2, source_address=None)
+
 
 if __name__ == "__main__":
     unittest.main()

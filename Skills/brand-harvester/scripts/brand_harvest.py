@@ -5,6 +5,7 @@ import argparse
 import base64
 import datetime as dt
 import html.parser
+import http.client
 import ipaddress
 import json
 import os
@@ -96,9 +97,50 @@ def validate_public_url(url: str) -> str:
     return normalized
 
 
+def resolve_public_address(hostname: str, port: int) -> str:
+    try:
+        addresses = [ipaddress.ip_address(hostname)]
+    except ValueError:
+        try:
+            addresses = [
+                ipaddress.ip_address(item[4][0])
+                for item in socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+            ]
+        except socket.gaierror as exc:
+            raise ValueError(f"Unable to resolve public host {hostname}: {exc}") from exc
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("Private, local, reserved, or metadata address is not allowed")
+    return str(addresses[0])
+
+
+class PinnedHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        if self._tunnel_host:
+            raise ValueError("HTTP proxies are not allowed for brand harvesting")
+        address = resolve_public_address(self.host.strip("[]"), self.port)
+        self.sock = socket.create_connection(
+            (address, self.port), timeout=self.timeout, source_address=self.source_address
+        )
+
+
+class PinnedHTTPSConnection(http.client.HTTPSConnection, PinnedHTTPConnection):
+    """Connect to the validated IP while retaining the hostname for TLS SNI."""
+
+
+class PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, request: urllib.request.Request) -> Any:
+        return self.do_open(PinnedHTTPConnection, request)
+
+
+class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request: urllib.request.Request) -> Any:
+        return self.do_open(PinnedHTTPSConnection, request, context=self._context)
+
+
 class PublicOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        safe_url = validate_public_url(urllib.parse.urljoin(req.full_url, newurl))
+        safe_url = urllib.parse.urljoin(req.full_url, newurl)
+        validate_public_url(safe_url)
         old_host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
         new_host = (urllib.parse.urlparse(safe_url).hostname or "").lower()
         if req.has_header("Authorization") and new_host != old_host:
@@ -111,7 +153,13 @@ PUBLIC_URL_OPENER = urllib.request.build_opener(PublicOnlyRedirectHandler())
 
 def public_urlopen(request: urllib.request.Request, timeout: float):
     validate_public_url(request.full_url)
-    response = PUBLIC_URL_OPENER.open(request, timeout=timeout)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        PinnedHTTPHandler(),
+        PinnedHTTPSHandler(),
+        PublicOnlyRedirectHandler(),
+    )
+    response = opener.open(request, timeout=timeout)
     validate_public_url(response.geturl())
     return response
 
