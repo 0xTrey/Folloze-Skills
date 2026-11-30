@@ -382,7 +382,7 @@ python3 "${CODEX_HOME:-$HOME/.codex}/skills/account-org-chart/upload_org_chart.p
 ```
 
 What the helper does:
-- Refreshes the local Google OAuth token at `~/.config/openclaw/google/token.json`
+- Restricts the local Google OAuth token to the current user and saves refreshes with mode `0600` at `~/.config/openclaw/google/token.json`
 - Resolves the target company folder using the Drive search order from Step 1
 - Uploads the local `.xlsx` and converts it to `application/vnd.google-apps.spreadsheet`
 - Places the new Google Sheet in the resolved company folder
