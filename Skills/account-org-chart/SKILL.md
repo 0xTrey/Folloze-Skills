@@ -424,7 +424,7 @@ Optional overrides:
   - Verified emails obtained via `apollo_people_match`
   - Folloze team member assignments that are TBD
   - Key Slack intel (departures, org changes, outreach already in motion)
-  - Which folder-resolution strategy was used (`exact_folder_name`, `deal_notes_parent`, `contains_folder_name`, or `deal_notes_parent_fallback`)
+  - Which folder-resolution strategy was used (`exact_folder_name`, `deal_notes_parent`, or `contains_folder_name`), or whether an explicit `--folder-id` was supplied
 
 ---
 
