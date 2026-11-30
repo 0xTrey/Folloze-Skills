@@ -75,6 +75,13 @@ def validate_public_url(url: str) -> str:
         raise ValueError(f"Only public http/https URLs are allowed: {url}")
     if parsed.username or parsed.password:
         raise ValueError("URLs containing embedded credentials are not allowed")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid URL port") from exc
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port is not None and port != default_port:
+        raise ValueError("Nonstandard ports are not allowed")
     host = (parsed.hostname or "").rstrip(".").lower()
     if not host or host == "localhost" or host.endswith(".localhost"):
         raise ValueError(f"Local or missing host is not allowed: {host or '(missing)'}")
@@ -141,14 +148,13 @@ class PublicOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         safe_url = urllib.parse.urljoin(req.full_url, newurl)
         validate_public_url(safe_url)
+        if urllib.parse.urlparse(req.full_url).scheme == "https" and urllib.parse.urlparse(safe_url).scheme != "https":
+            raise ValueError("HTTPS redirects must stay on HTTPS")
         old_host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
         new_host = (urllib.parse.urlparse(safe_url).hostname or "").lower()
         if req.has_header("Authorization") and new_host != old_host:
             raise ValueError("Authenticated cross-host redirects are not allowed")
         return super().redirect_request(req, fp, code, msg, headers, safe_url)
-
-
-PUBLIC_URL_OPENER = urllib.request.build_opener(PublicOnlyRedirectHandler())
 
 
 def public_urlopen(request: urllib.request.Request, timeout: float):
@@ -160,7 +166,11 @@ def public_urlopen(request: urllib.request.Request, timeout: float):
         PublicOnlyRedirectHandler(),
     )
     response = opener.open(request, timeout=timeout)
-    validate_public_url(response.geturl())
+    try:
+        validate_public_url(response.geturl())
+    except Exception:
+        response.close()
+        raise
     return response
 
 
@@ -786,9 +796,10 @@ HARVEST_JS = r"""
 
 
 class ChromeCDP:
-    def __init__(self, chrome_path: str, timeout: float = 20.0) -> None:
+    def __init__(self, chrome_path: str, timeout: float = 20.0, trusted_hosts: set[str] | None = None) -> None:
         self.chrome_path = chrome_path
         self.timeout = timeout
+        self.trusted_hosts = trusted_hosts or set()
         self.temp_dir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[bytes] | None = None
         self.ws: WebSocketClient | None = None
@@ -887,6 +898,8 @@ class ChromeCDP:
         try:
             if not allowed_non_network:
                 validate_public_url(url)
+                if (urllib.parse.urlparse(url).hostname or "").lower() not in self.trusted_hosts:
+                    raise ValueError("browser host is not trusted")
             method = "Fetch.continueRequest"
             command_params = {"requestId": request_id}
         except (ValueError, OSError):
@@ -897,6 +910,8 @@ class ChromeCDP:
 
     def navigate(self, url: str, width: int, height: int, mobile: bool = False) -> None:
         validate_public_url(url)
+        if (urllib.parse.urlparse(url).hostname or "").lower() not in self.trusted_hosts:
+            raise ValueError("browser host is not trusted")
         self.call(
             "Emulation.setDeviceMetricsOverride",
             {
@@ -969,6 +984,14 @@ def devtools_harvest(
     capture: bool,
     max_screenshot_height: int,
 ) -> dict[str, Any]:
+    trusted_hosts = {
+        host.strip().lower()
+        for host in os.environ.get("FOLLOZE_BRAND_TRUSTED_BROWSER_HOSTS", "").split(",")
+        if host.strip()
+    }
+    source_host = (urllib.parse.urlparse(source_url).hostname or "").lower()
+    if source_host not in trusted_hosts:
+        return {"status": "skipped", "reason": "browser capture requires a trusted host allowlist"}
     chrome = find_chrome()
     if not chrome:
         return {"status": "skipped", "reason": "Chrome/Chromium executable not found"}
@@ -984,7 +1007,7 @@ def devtools_harvest(
         "errors": [],
     }
     try:
-        with ChromeCDP(chrome, timeout=timeout) as browser:
+        with ChromeCDP(chrome, timeout=timeout, trusted_hosts=trusted_hosts) as browser:
             browser.navigate(source_url, width=1440, height=1000, mobile=False)
             result["desktop"] = browser.evaluate(HARVEST_JS)
             if capture:
