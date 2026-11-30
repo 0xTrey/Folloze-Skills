@@ -9,13 +9,14 @@ Resolution order for the target folder:
 3. Parent folder of the most recently modified "[Company] ... Deal Notes" doc,
    but only when that parent folder also looks company-specific
 4. Folder-name contains company
-5. Last-resort fallback to the deal-notes parent even if the folder name is generic
+5. Fail closed when no company-specific folder can be verified
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -119,9 +120,21 @@ def pick_most_recent(files: list[dict[str, Any]]) -> dict[str, Any] | None:
     return sorted(files, key=lambda f: f.get("modifiedTime", ""), reverse=True)[0]
 
 
+def folder_names_company(folder_name: str, company: str) -> bool:
+    """Match a company as a complete name segment, not a substring of another name."""
+    if not company.strip():
+        return False
+    return bool(re.search(
+        rf"(?<!\w){re.escape(company.strip().casefold())}(?!\w)",
+        folder_name.casefold(),
+    ))
+
+
 def resolve_company_folder(service: Any, company: str) -> dict[str, Any]:
+    company = company.strip()
+    if not company:
+        raise SystemExit("Company name is required to resolve a Drive folder.")
     company_q = escape_query_value(company)
-    company_norm = company.casefold()
 
     exact_folders = list_files(
         service,
@@ -151,7 +164,7 @@ def resolve_company_folder(service: Any, company: str) -> dict[str, Any]:
     picked_doc = pick_most_recent(deal_notes)
     if picked_doc:
         folder = get_file_metadata(service, picked_doc["parents"][0])
-        if company_norm in folder.get("name", "").casefold():
+        if folder_names_company(folder.get("name", ""), company):
             folder["resolution"] = {
                 "strategy": "deal_notes_parent",
                 "source_doc_id": picked_doc["id"],
@@ -169,22 +182,18 @@ def resolve_company_folder(service: Any, company: str) -> dict[str, Any]:
         ),
         "id,name,webViewLink,modifiedTime",
     )
-    picked_folder = pick_most_recent(fuzzy_folders)
+    picked_folder = pick_most_recent([
+        folder for folder in fuzzy_folders
+        if folder_names_company(folder.get("name", ""), company)
+    ])
     if picked_folder:
         picked_folder["resolution"] = {"strategy": "contains_folder_name"}
         return picked_folder
 
-    if picked_doc:
-        folder = get_file_metadata(service, picked_doc["parents"][0])
-        folder["resolution"] = {
-            "strategy": "deal_notes_parent_fallback",
-            "source_doc_id": picked_doc["id"],
-            "source_doc_name": picked_doc["name"],
-            "source_doc_url": picked_doc.get("webViewLink"),
-        }
-        return folder
-
-    raise SystemExit(f"Could not resolve a Drive folder for company '{company}'.")
+    raise SystemExit(
+        f"Could not resolve a verified company-specific Drive folder for '{company}'. "
+        "Pass --folder-id explicitly after confirming the destination."
+    )
 
 
 def upload_sheet(
