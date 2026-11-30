@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -67,10 +70,23 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_drive_service(token_path: Path):
+    mode = stat.S_IMODE(token_path.stat().st_mode)
+    if mode & 0o077:
+        token_path.chmod(mode & ~0o077)
+        if stat.S_IMODE(token_path.stat().st_mode) & 0o077:
+            raise PermissionError(f"OAuth token permissions are too broad: {token_path}")
     creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
-        token_path.write_text(creds.to_json())
+        fd, temporary_name = tempfile.mkstemp(prefix=f".{token_path.name}.", dir=token_path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(creds.to_json())
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_name, token_path)
+        finally:
+            Path(temporary_name).unlink(missing_ok=True)
     return build("drive", "v3", credentials=creds)
 
 
