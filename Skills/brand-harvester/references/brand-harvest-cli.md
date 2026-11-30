@@ -47,8 +47,8 @@ python3 Skills/brand-harvester/scripts/brand_harvest.py younion.live --source-ur
 - `folloze-board-brief.md`: board-builder-ready design and asset brief.
 - `brand-tokens.css`: candidate CSS variables for colors, fonts, buttons, and cards.
 - `asset-manifest.json`: logo, image, background, Brandfetch, screenshot, and manual screenshot candidates.
-- `screenshots/homepage-desktop-full.png`: Chrome full-page capture when available.
-- `screenshots/homepage-mobile-full.png`: Chrome mobile full-page capture when available.
+- `screenshots/homepage-desktop-full.png`: Chrome full-page capture when the source host is explicitly trusted and Chrome is available.
+- `screenshots/homepage-mobile-full.png`: Chrome mobile full-page capture under the same conditions.
 
 ## Harvest Layers
 
@@ -67,6 +67,7 @@ python3 Skills/brand-harvester/scripts/brand_harvest.py younion.live --source-ur
    - Extracts title, meta tags, headings, links, images, stylesheets, colors, fonts, and CSS variables.
 
 4. Chrome DevTools:
+   - Skips browser navigation by default. Set `FOLLOZE_BRAND_TRUSTED_BROWSER_HOSTS` to a comma-separated list of hosts the operator explicitly trusts before capture. Browser subrequests outside that list are blocked.
    - Uses local Chrome/Chromium directly through DevTools Protocol.
    - Extracts computed colors, fonts, CSS variables, buttons, cards, sections, logos, proof links, CTA text, interaction patterns, and responsive metrics.
    - Captures desktop and mobile full-page screenshots.
@@ -92,6 +93,6 @@ Before saving through Folloze MCP, still run the normal gates:
 ## Known Limits
 
 - Account-name resolution is best effort. A domain or source URL is higher confidence.
-- Screenshots require a local Chrome, Chromium, or Edge executable.
+- Browser screenshots require a local Chrome, Chromium, or Edge executable and an explicitly trusted source host. Manual screenshots remain available without browser navigation.
 - Brandfetch enrichment requires an API token.
 - The tool extracts design facts from public pages; it should not copy a source page pixel-for-pixel.

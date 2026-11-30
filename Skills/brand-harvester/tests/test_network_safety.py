@@ -92,7 +92,7 @@ class PublicUrlSafetyTests(unittest.TestCase):
             def send_json(self, message: dict[str, object]) -> None:
                 self.messages.append(message)
 
-        chrome = brand_harvest.ChromeCDP("/unused")
+        chrome = brand_harvest.ChromeCDP("/unused", trusted_hosts={"example.com"})
         chrome.ws = FakeWebSocket()
         chrome._handle_paused_request(
             {
@@ -113,12 +113,59 @@ class PublicUrlSafetyTests(unittest.TestCase):
             def send_json(self, message: dict[str, object]) -> None:
                 self.messages.append(message)
 
-        chrome = brand_harvest.ChromeCDP("/unused")
+        chrome = brand_harvest.ChromeCDP("/unused", trusted_hosts={"example.com"})
         chrome.ws = FakeWebSocket()
         chrome._handle_paused_request(
             {"requestId": "public-request", "request": {"url": "https://example.com/logo.svg"}}
         )
         self.assertEqual(chrome.ws.messages[-1]["method"], "Fetch.continueRequest")
+
+    def test_browser_capture_defaults_to_trusted_host_deny(self) -> None:
+        with mock.patch.dict("os.environ", {"FOLLOZE_BRAND_TRUSTED_BROWSER_HOSTS": ""}):
+            with mock.patch.object(brand_harvest, "find_chrome") as find_chrome:
+                result = brand_harvest.devtools_harvest(
+                    "https://example.com/", Path("/tmp/unused"), 2, False, 1000
+                )
+        self.assertEqual(result["status"], "skipped")
+        find_chrome.assert_not_called()
+
+    def test_rejects_nonstandard_ports_and_https_downgrade(self) -> None:
+        with self.assertRaises(ValueError):
+            brand_harvest.validate_public_url("https://example.com:8443/")
+        handler = brand_harvest.PublicOnlyRedirectHandler()
+        with mock.patch.object(socket, "getaddrinfo", return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))
+        ]):
+            with self.assertRaisesRegex(ValueError, "HTTPS redirects"):
+                handler.redirect_request(
+                    brand_harvest.urllib.request.Request("https://example.com/"),
+                    None, 302, "Found", {}, "http://example.com/path"
+                )
+
+    @mock.patch.object(socket, "create_connection")
+    @mock.patch.object(socket, "getaddrinfo")
+    def test_rebinding_to_private_ip_fails_before_connection(
+        self, getaddrinfo: mock.Mock, connect: mock.Mock
+    ) -> None:
+        getaddrinfo.side_effect = [
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
+        ]
+        brand_harvest.validate_public_url("https://brand.example/")
+        with self.assertRaises(ValueError):
+            brand_harvest.PinnedHTTPSConnection("brand.example", timeout=2).connect()
+        connect.assert_not_called()
+
+    @mock.patch.object(socket, "create_connection")
+    @mock.patch.object(socket, "getaddrinfo")
+    def test_pinned_connection_uses_validated_public_ip(
+        self, getaddrinfo: mock.Mock, connect: mock.Mock
+    ) -> None:
+        getaddrinfo.return_value = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))
+        ]
+        brand_harvest.PinnedHTTPConnection("brand.example", timeout=2).connect()
+        connect.assert_called_once_with(("93.184.216.34", 80), timeout=2, source_address=None)
 
 
 if __name__ == "__main__":
